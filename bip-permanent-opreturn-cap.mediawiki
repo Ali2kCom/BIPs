@@ -1,0 +1,133 @@
+<pre>
+  BIP: ?
+  Layer: Consensus (soft fork)
+  Title: Permanent 42-Byte OP_RETURN Consensus Cap
+  Authors: Ali2k <me@ali2k.com>
+  Status: Draft
+  Type: Specification
+  Assigned: ?
+  License: BSD-2-Clause
+  Requires: 141
+</pre>
+
+==Abstract==
+
+This document specifies a permanent soft fork that caps <code>OP_RETURN</code> outputs at the consensus level:
+
+* Non-coinbase transactions may contain at most one <code>OP_RETURN</code> output, with a <code>scriptPubKey</code> of at most 42 bytes.
+* Coinbase transactions may contain at most two additional <code>OP_RETURN</code> outputs of at most 42 bytes each, in addition to at most one standard 38-byte zero-value BIP 141 witness commitment output.
+
+The rule activates at a fixed block height (flag day) prior to the expiration of BIP 110's temporary limits on 2027-09-01 and has no expiration height.
+
+==Copyright==
+
+This document is licensed under the 2-clause BSD license.
+
+==Motivation==
+
+BIP 110 introduced a temporary 83-byte consensus limit on <code>OP_RETURN</code> outputs that expires when median-time-past reaches 2027-09-01. Without a permanent consensus replacement before that date, arbitrary data storage via large or multiple <code>OP_RETURN</code> outputs will again become consensus-valid.
+
+At the same time, removing <code>OP_RETURN</code> altogether at the consensus level carries severe side effects for Bitcoin's monetary infrastructure and node validation costs:
+
+# '''UTXO set bloat incentives:''' Consensus rules cannot cryptographically distinguish a genuine P2TR public key (32 bytes) or P2WPKH hash (20 bytes) from arbitrary data embedded in an unspendable burn output. Eliminating <code>OP_RETURN</code> does not stop small commitments; it pushes them into permanent, unprunable entries in the UTXO set that every full node—including pruned nodes—must store indefinitely.
+# '''Breaking existing small-footprint protocols:''' Active protocol mechanisms rely on minimal <code>OP_RETURN</code> outputs, including Lightning Network's <code>option_simple_close</code> (1-byte empty <code>OP_RETURN</code>, <code>0x6a</code>) and cryptographic timestamp commitments such as OpenTimestamps (typically a 34-byte <code>scriptPubKey</code> carrying a 32-byte digest).
+# '''Mining decentralization disruption:''' Empirical chain data shows that roughly 60% of recent blocks include additional small <code>OP_RETURN</code> outputs in their coinbase transactions (used by decentralized mining gateways and pool commitments). Banning all non-witness-commitment coinbase <code>OP_RETURN</code> outputs would risk invalidating a majority of current block production unless all mining gateways migrate beforehand.
+
+A permanent, tight 42-byte cap preserves a prunable safety valve for small cryptographic commitments and Lightning channel closures, eliminates roughly two-thirds of existing <code>OP_RETURN</code> output volume, closes open-ended miner data channels, and avoids incentivizing UTXO set bloat.
+
+==Specification==
+
+===Definitions===
+
+An output is classified as an '''<code>OP_RETURN</code> output''' if and only if its <code>scriptPubKey</code> is non-empty (<code>scriptPubKey.size() >= 1</code>) and its first byte is <code>0x6a</code> (<code>OP_RETURN</code>).
+
+For a coinbase transaction, a '''standard witness commitment output''' is an output with a value of zero (<code>nValue == 0</code>) and a <code>scriptPubKey</code> of '''exactly 38 bytes''' starting with the 6-byte prefix <code>0x6a24aa21a9ed</code> followed by 32 bytes (BIP 141).
+
+===Consensus Rules===
+
+Let <code>H</code> be the activation height (<code>ACTIVATION_HEIGHT</code>, to be agreed prior to 2027-09-01). For every transaction in a block at height <code>h >= H</code>:
+
+# '''Non-coinbase transactions:'''
+#* The transaction MUST contain at most '''1''' <code>OP_RETURN</code> output.
+#* If an <code>OP_RETURN</code> output is present, its <code>scriptPubKey</code> length MUST satisfy <code>scriptPubKey.size() <= 42</code>.
+# '''Coinbase transactions:'''
+#* The transaction MUST contain at most '''1''' output whose <code>scriptPubKey</code> begins with the 6-byte witness commitment prefix <code>0x6a24aa21a9ed</code>, and if present, that output MUST be a standard witness commitment output (<code>nValue == 0</code> and <code>scriptPubKey.size() == 38</code>).
+#* Excluding that single standard witness commitment output (if present), the coinbase transaction MUST contain at most '''2''' additional <code>OP_RETURN</code> outputs.
+#* Each additional coinbase <code>OP_RETURN</code> output MUST satisfy <code>scriptPubKey.size() <= 42</code>.
+
+Outputs created in blocks below height <code>H</code> are unaffected. Any transaction or block violating these rules at height <code>h >= H</code> MUST be rejected as invalid.
+
+===Deployment===
+
+This soft fork activates via a fixed block height (flag day) at <code>ACTIVATION_HEIGHT</code> (<code>[TBD]</code>, chosen prior to 2027-09-01). Once active, these rules are permanent and do not expire.
+
+These rules are '''not''' deployed on signet, where BIP 325 embeds the block solution inside the witness commitment output beyond byte 38.
+
+===Relay Policy===
+
+''This section is not normative.''
+
+Once the next block height is <code>H</code> or greater, nodes should reject non-compliant transactions from mempool admission and evict any existing non-compliant transactions (and their descendants) from the mempool.
+
+==Rationale==
+
+===Why 42 Bytes (and At Most 1 Output) for Non-Coinbase Transactions?===
+
+A 42-byte <code>scriptPubKey</code> limit accommodates up to 40 bytes of pushed data (<code>0x6a</code> + 1-byte push opcode + up to 40 bytes of payload), matching early Bitcoin Knots defaults (0.12.0). This covers:
+
+* 1-byte empty <code>OP_RETURN</code> (<code>0x6a</code>) used by Lightning's <code>option_simple_close</code>.
+* 34-byte <code>OP_RETURN</code> (<code>0x6a 0x20 &lt;32-byte hash&gt;</code>) for cryptographic commitments such as OpenTimestamps, plus up to 8 bytes of protocol prefix/versioning.
+
+Keeping the cap small prevents bulk data storage while keeping a prunable output strictly cheaper than fake burn outputs. By contrast, consensus-level weight penalties (such as a 5x multiplier on <code>OP_RETURN</code> payload bytes) backfire economically: a 32-byte payload under a 5x penalty costs <code>11 + (32 * 5) = 171 vB</code>, which is 128 vB more than a 43 vB fake P2TR burn output (+330 sats dust). At any fee rate above <code>~2.6 sat/vB</code>, permanently bloating the UTXO set becomes cheaper than using a prunable <code>OP_RETURN</code>. Node operators remain free to apply local mempool/mining policy knobs such as <code>datacarriercost</code> without altering consensus weight rules.
+
+===Empirical Blockchain Analysis===
+
+A full scan of post-fork blocks from height <code>961,640</code> through <code>988,049</code> (26,410 blocks) and a recent window from <code>985,050</code> through <code>988,052</code> (3,003 blocks) showed:
+
+'''Non-coinbase transactions:'''
+* Across 6,024,313 non-coinbase transactions in <code>961,640..988,049</code>, 214,760 contained an <code>OP_RETURN</code> output and '''0 transactions''' contained more than one <code>OP_RETURN</code> output (likewise '''0''' across 538,724 transactions in <code>985,050..988,052</code>).
+* Empty 1-byte <code>OP_RETURN</code> outputs appeared 1,332 times in the full window (and remained active in the recent window), confirming live usage consistent with <code>option_simple_close</code>.
+* Exact 34-byte outputs appeared 10,396 times in the full window (1,285 times in the recent 3,003 blocks).
+* Outputs between 43 and 83 bytes accounted for '''68.79%''' (147,728 / 214,760) of all non-coinbase <code>OP_RETURN</code> outputs in the full window and '''62.87%''' (10,704 / 17,026) in the recent window.
+
+'''Coinbase transactions (excluding BIP 141 witness commitment):'''
+* In the full window (<code>961,640..988,049</code>), 9,729 of 26,410 blocks ('''36.84%''') included extra coinbase <code>OP_RETURN</code> outputs (8,637 with 1 extra output, 1,087 with 2, and 5 with 3).
+* In the recent window (<code>985,050..988,052</code>), adoption rose to 1,800 of 3,003 blocks ('''59.94%'''): 1,504 blocks had 1 extra output, 296 blocks (9.86%) had 2 extra outputs, and 0 blocks had 3 or more.
+* Active extra coinbase <code>scriptPubKey</code> sizes in the recent window were 3B (<code>6a0100</code>, 1,552 occurrences across multiple pools), 22B (<code>OCB1</code> prefix, 485), 34B (<code>PCF1</code> prefix, 30), 16B (<code>6a0e...</code>, 13), 38B (<code>TKD1</code> prefix, 2), and 48B (<code>PYBLOCK-TON618</code> + 32B payload, 14).
+* Allowing up to '''2''' extra coinbase <code>OP_RETURN</code> outputs of up to '''42 bytes''' each keeps '''99.53%''' (2,989 / 3,003) of recent blocks valid without modification. Only the 14 recent blocks using a 14-byte ASCII tag ahead of a 32-byte payload exceed 42 bytes and require shortening that tag by 6 bytes prior to activation.
+
+===Why Restrict the Witness Commitment to Exactly 38 Bytes and Zero Value?===
+
+BIP 141 requires the witness commitment <code>scriptPubKey</code> to be ''at least'' 38 bytes and uses the last matching output if multiple are present. Exempting the witness commitment without an upper bound or count limit would leave an unrestricted out-of-band data channel for miners after BIP 110 expires. Requiring at most one witness commitment output of strictly 38 bytes and zero value closes this loophole while preserving standard blocks. A full scan of blocks <code>961,640..988,289</code> (26,650 blocks; 26,637 with witness commitments) confirmed '''0''' witness commitments larger than 38 bytes, '''0''' with non-zero value, '''0''' blocks with multiple witness-commitment-prefixed outputs, and '''0''' extra coinbase <code>OP_RETURN</code> outputs with non-zero value.
+
+===Why Flag Day Activation?===
+
+Prior experience with mandatory signaling before BIP 110 2.0.0 showed unnecessary block production friction. A well-advertised fixed block height ahead of 2027-09-01 provides deterministic upgrade coordination for wallets, nodes, and mining gateways.
+
+==Backwards Compatibility==
+
+This proposal is a soft fork: all blocks valid under this BIP remain valid under pre-activation consensus rules (and under BIP 110's temporary rules).
+
+* '''Unupgraded full nodes''' continue following the chain without interruption.
+* '''Wallets and services''' creating non-coinbase <code>OP_RETURN</code> outputs larger than 42 bytes or multiple <code>OP_RETURN</code> outputs per transaction will have those transactions rejected after activation.
+* '''Mining pools and gateways''' producing more than 2 extra coinbase <code>OP_RETURN</code> outputs, any extra coinbase <code>OP_RETURN</code> output larger than 42 bytes, or non-standard witness commitments must adjust their coinbase templates before <code>H</code>.
+
+==Reference Implementation==
+
+A reference implementation based on Bitcoin Knots 29.x is available at:
+
+* Branch: [https://github.com/Ali2kCom/bitcoin/tree/29.x-knots-opreturn-42-cap 29.x-knots-opreturn-42-cap]
+* Commit: <code>2e84d91874b9b7623b3a94f175671481fc8fe61d</code>
+* Consensus & policy logic: [https://github.com/Ali2kCom/bitcoin/blob/2e84d91874b9b7623b3a94f175671481fc8fe61d/src/consensus/tx_verify.cpp src/consensus/tx_verify.cpp], [https://github.com/Ali2kCom/bitcoin/blob/2e84d91874b9b7623b3a94f175671481fc8fe61d/src/validation.cpp src/validation.cpp]
+* C++ unit tests: [https://github.com/Ali2kCom/bitcoin/blob/2e84d91874b9b7623b3a94f175671481fc8fe61d/src/test/opreturn_cap_tests.cpp src/test/opreturn_cap_tests.cpp]
+* Functional test suite: [https://github.com/Ali2kCom/bitcoin/blob/2e84d91874b9b7623b3a94f175671481fc8fe61d/test/functional/feature_opreturn_42_cap.py test/functional/feature_opreturn_42_cap.py]
+* Implementation notes: [https://github.com/Ali2kCom/bitcoin/blob/2e84d91874b9b7623b3a94f175671481fc8fe61d/doc/opreturn-42-cap.md doc/opreturn-42-cap.md]
+
+==Test Vectors==
+
+Machine-readable test vectors covering all pre-activation and post-activation boundary cases are provided in [https://github.com/Ali2kCom/bitcoin/blob/2e84d91874b9b7623b3a94f175671481fc8fe61d/test/functional/data/opreturn_42_cap_vectors.json test/functional/data/opreturn_42_cap_vectors.json] and verified by <code>feature_opreturn_42_cap.py</code>:
+
+* '''Valid non-coinbase (at/after H):''' 0 <code>OP_RETURN</code> outputs; single 1-byte (<code>6a</code>), 34-byte, or 42-byte <code>OP_RETURN</code>.
+* '''Invalid non-coinbase (at/after H):''' 43-byte <code>OP_RETURN</code> (<code>bad-txns-opreturn-toolarge</code>); two 1-byte <code>OP_RETURN</code> outputs (<code>bad-txns-opreturn-count</code>).
+* '''Valid coinbase (at/after H):''' standard 38-byte zero-value witness commitment with 0, 1, or 2 extra <code>OP_RETURN</code> outputs of up to 42 bytes each (e.g., 3B, 22B, 42B).
+* '''Invalid coinbase (at/after H):''' 3 extra <code>OP_RETURN</code> outputs (<code>bad-txns-opreturn-count</code>); 43-byte extra <code>OP_RETURN</code> (<code>bad-txns-opreturn-toolarge</code>); 39-byte or 42-byte padded witness commitment (<code>bad-cb-witness-commitment-size</code>); non-zero value 38-byte witness commitment (<code>bad-cb-witness-commitment-nonzero</code>); duplicate 38-byte witness commitment (<code>bad-cb-witness-commitment-duplicate</code>).
